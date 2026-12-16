@@ -52,8 +52,8 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="architect-build" content="2026-09-28T22:50:00">
-<meta name="architect-deploy" content="quote-bank-tags-opt-in">
+<meta name="architect-build" content="2026-12-16T20:00:00">
+<meta name="architect-deploy" content="v146-record-banner-import-rubric">
 <meta name="architect-rev" content="removed-dom-dependent-autoreflow-domfree-fragmentation-check-only">
 <title>Answer Architect (v131)</title>
 <style>
@@ -2287,6 +2287,7 @@
                 <button type="button" class="btn btn-outline btn-small" data-c2view="19th" onclick="admin.setArchitectC2SourceView('19th', { fromStudent: true })" style="padding:4px 10px; font-size:0.85rem;">19th C</button>
             </div>
             <div id="teacher-passage-setup-banner" class="hidden" style="margin-bottom:10px;"></div>
+            <div id="teacher-record-mode-banner" class="hidden" style="margin-bottom:10px;"></div>
             <div id="teacher-passage-pick-toolbar" class="hidden" style="margin-bottom:8px; display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:8px 10px; border:1px solid var(--border); border-radius:6px; background:rgba(0,150,136,0.06); font-size:0.8rem;">
                 <span style="font-weight:700; white-space:nowrap;">Teacher — passages</span>
                 <button type="button" class="btn btn-outline btn-small" id="btn-teacher-done-pick">Done picking</button>
@@ -22686,6 +22687,24 @@ const ui = {
         bar.classList.add("hidden");
         bar.style.display = "none";
     },
+    /** v146: Settings → Quote select → "Run Quote Select as a student (save to lesson)" sends the teacher's words onto the lesson's
+        quotes, never to the Writing Desk. Easy to forget it is on, so say so plainly above the passage whenever it is. Teacher app only. */
+    renderTeacherRecordModeBanner: function() {
+        const el = document.getElementById("teacher-record-mode-banner");
+        if(!el) return;
+        const on = !!(typeof appData !== "undefined" && appData && !appData.isStandalone && appData.settings && appData.settings.teacherRecordStudentFlow === true);
+        if(!on) {
+            el.classList.add("hidden");
+            el.innerHTML = "";
+            return;
+        }
+        el.classList.remove("hidden");
+        el.innerHTML = "<div style=\"padding:10px 12px;border:2px solid #ff9800;border-radius:8px;background:rgba(255,152,0,0.09);font-size:0.86rem;line-height:1.45;display:flex;flex-wrap:wrap;align-items:center;gap:10px;\">"
+            + "<div style=\"flex:1 1 260px;\"><div style=\"font-weight:700;margin-bottom:2px;\">Recording to the lesson</div>"
+            + "<div style=\"opacity:0.92;\">What you write under a quote is saved onto that quote in the lesson. Answers will <strong>not</strong> go to the Writing Desk. To try it as a student, turn this off.</div></div>"
+            + "<button type=\"button\" class=\"btn btn-outline btn-small\" onclick=\"if(window.admin&&admin.setTeacherRecordStudentFlow)admin.setTeacherRecordStudentFlow(false);return false;\">Turn off</button>"
+            + "</div>";
+    },
     renderTeacherPassageSetupBanner: function(setupSt) {
         const el = document.getElementById("teacher-passage-setup-banner");
         if(!el) return;
@@ -26999,6 +27018,7 @@ const ui = {
         const questionTextEarly = app.getStudentFacingQuestionText ? app.getStudentFacingQuestionText(level) : (app.getQuestionForLevel(level) || (appData.selection && appData.selection.question && appData.selection.question.prompt) || appData.question || "");
         if(typeof ui.renderTeacherPassagePickToolbar === "function") ui.renderTeacherPassagePickToolbar(level);
         if(typeof ui.renderTeacherPassageSetupBanner === "function") ui.renderTeacherPassageSetupBanner();
+        if(typeof ui.renderTeacherRecordModeBanner === "function") ui.renderTeacherRecordModeBanner();
         if(typeof ui.syncTeacherDesktopPassageLayout === "function") ui.syncTeacherDesktopPassageLayout({ refresh: false });
         if(typeof ui.syncSelectQuestionCollapse === "function") ui.syncSelectQuestionCollapse();
         ui.renderQuestionBanner();
@@ -30562,6 +30582,10 @@ const admin = {
         if(!/\[\s*\d+\s*\]/.test(plain) && !/^\s*\(?a\)\s/i.test(plain)) {
             if(/^(?:answer\s+all|read\s+the\s+(?:separate|21st|19th|newspaper|resource)|instructions\s+to|information\s+for|you\s+must\s+answer|do\s+not\s+write|write\s+your\s+answers|use\s+black\s+ink)/i.test(plain) && plain.length < 520)
                 return true;
+            /* v146: C1 rubric "…for use with Section A. Then answer all the questions below. The passage … is about …" — PDF glue can leave it
+               as its own chunk starting "A. Then answer" (the "Section" word trimmed away). It has no marks and no question number: never a question. */
+            if(/^(?:[A-B][.:]\s*)?(?:then\s+)?answer\s+all\s+(?:of\s+)?(?:the\s+)?questions\b/i.test(plain) && !/^\s*(?:0[1-9]|10)\s/.test(plain) && plain.length < 520)
+                return true;
             if(/^(?:SECTION\s+A|Reading\s*\(\s*\d+\s*marks?\s*\))\s*$/i.test(plain)) return true;
             if(/\bResource\s+Material\s+for\s+use\s+with\s+Section\s+A\b/i.test(plain) && !/\(\s*a\s*\)/i.test(plain) && plain.length < 400) return true;
         }
@@ -30829,10 +30853,71 @@ const admin = {
         if(kept.length !== safe.questions.length) {
             const beforeN = safe.questions.filter(q => q && String(q.prompt || "").trim()).length;
             if(kept.length === 0 && beforeN > 0) return false;
+            const keptIds = new Set(kept.map(q => q && q.id).filter(Boolean));
+            /* Only rows dropped for being instructions (they had words) — blank spare rows were always dropped and move nothing. */
+            const droppedIds = safe.questions.filter(q => q && q.id && !keptIds.has(q.id) && String(q.prompt || "").trim()).map(q => q.id);
             safe.questions = kept.length ? kept : safe.questions;
             changed = true;
+            if(droppedIds.length && typeof admin.realignLevelsAfterDroppedQuestionRows === "function") admin.realignLevelsAfterDroppedQuestionRows(safe, droppedIds);
         }
         return changed;
+    },
+    /**
+     * v146: an instruction line wrongly imported as a question (e.g. "A. Then answer all the questions below…" as q1 on a C1 paper)
+     * is removed on load. In Exam mode every real question then moves up a level, so its level settings (Short ans, games, Points …)
+     * and its quotes move with it — otherwise the 0 1 quotes would sit on the 0 2 level. Differentiated mode keeps its levels;
+     * only the removed question's id is taken off them.
+     */
+    realignLevelsAfterDroppedQuestionRows: function(safe, droppedIds) {
+        if(!safe || !Array.isArray(droppedIds) || !droppedIds.length) return;
+        const S = safe.settings;
+        const lb = S && S.levelBank;
+        if(!lb || typeof lb !== "object") return;
+        const norm = (id) => String(id || "").replace(/^q0?/i, "q").toLowerCase();
+        const dropped = new Set(droppedIds.map(norm));
+        const levelKeys = Object.keys(lb).filter(k => /^\d+$/.test(k)).map(k => parseInt(k, 10)).sort((a, b) => a - b);
+        const rowQids = (row) => (row && Array.isArray(row.questionIds) ? row.questionIds : []).map(norm);
+        if(S.examTrainingMode === false) {
+            levelKeys.forEach(function(k) {
+                const row = lb[k];
+                if(row && Array.isArray(row.questionIds)) row.questionIds = row.questionIds.filter(id => !dropped.has(norm(id)));
+            });
+            return;
+        }
+        /* Exam mode: one question per level, in question order. */
+        const qs = (safe.questions || []).filter(q => q && q.id);
+        const oldLevelOfQid = {};
+        levelKeys.forEach(function(k) { rowQids(lb[k]).forEach(function(id) { if(oldLevelOfQid[id] == null) oldLevelOfQid[id] = k; }); });
+        const copy = (o) => JSON.parse(JSON.stringify(o || {}));
+        const oldRows = {};
+        levelKeys.forEach(function(k) { oldRows[k] = copy(lb[k]); });
+        const newLevelOfOld = {};
+        qs.forEach(function(q, i) {
+            const newLvl = i + 1;
+            const fromLvl = oldLevelOfQid[norm(q.id)];
+            const base = fromLvl != null ? oldRows[fromLvl] : (oldRows[newLvl] || {});
+            lb[newLvl] = Object.assign(copy(base), { questionIds: [q.id] });
+            if(fromLvl != null) newLevelOfOld[fromLvl] = newLvl;
+        });
+        /* Levels past the last question no longer point at a question. */
+        levelKeys.forEach(function(k) { if(k > qs.length && lb[k]) lb[k].questionIds = []; });
+        if(Array.isArray(S.activeLevels) && S.activeLevels.length) {
+            const wanted = Math.min(qs.length, S.activeLevels.length);
+            S.activeLevels = Array.from({ length: Math.max(1, wanted) }, (_, i) => i + 1);
+        }
+        if(typeof S.levelsNeeded === "number" && S.levelsNeeded > qs.length) S.levelsNeeded = qs.length;
+        /* Quotes follow their question; a quote with no question keeps its level, moved the same way. */
+        const items = safe.selection && Array.isArray(safe.selection.items) ? safe.selection.items : [];
+        const newLevelOfQid = {};
+        qs.forEach(function(q, i) { newLevelOfQid[norm(q.id)] = i + 1; });
+        items.forEach(function(it) {
+            if(!it) return;
+            const qids = Array.isArray(it.questionIds) ? it.questionIds.filter(id => !dropped.has(norm(id))) : [];
+            if(Array.isArray(it.questionIds)) it.questionIds = qids;
+            const fromQ = qids.map(id => newLevelOfQid[norm(id)]).filter(n => n != null);
+            if(fromQ.length) { it.levels = Array.from(new Set(fromQ)); return; }
+            if(Array.isArray(it.levels)) it.levels = it.levels.map(l => newLevelOfOld[l] != null ? newLevelOfOld[l] : l);
+        });
     },
     filterC2ExamInstructionChunks: function(chunks) {
         if(!Array.isArray(chunks) || !chunks.length) return chunks || [];
@@ -37167,7 +37252,14 @@ const admin = {
     setTeacherRecordStudentFlow: (checked) => {
         if(!appData.settings) appData.settings = {};
         appData.settings.teacherRecordStudentFlow = !!checked;
+        const box = document.getElementById("setting-teacher-record-flow");
+        if(box) box.checked = !!checked;
         app.save();
+        /* v146: banner + Examine panel follow the setting straight away (a pending quote re-opens as the student version). */
+        if(typeof ui !== "undefined") {
+            if(ui.renderTeacherRecordModeBanner) ui.renderTeacherRecordModeBanner();
+            if(userState && userState.view === "select" && ui.renderSelection) ui.renderSelection(null, { skipPassage: true });
+        }
     },
     setStudentJustificationFeedsBanks: (checked) => {
         if(!appData.settings) appData.settings = {};
