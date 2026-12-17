@@ -52,8 +52,8 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="architect-build" content="2026-12-16T20:00:00">
-<meta name="architect-deploy" content="v146-record-banner-import-rubric">
+<meta name="architect-build" content="2026-12-17T02:45:00">
+<meta name="architect-deploy" content="v146f-c2-stray-digit">
 <meta name="architect-rev" content="removed-dom-dependent-autoreflow-domfree-fragmentation-check-only">
 <title>Answer Architect (v131)</title>
 <style>
@@ -4660,6 +4660,10 @@ const app = {
             };
             if(!entry.taggedBullets) delete entry.taggedBullets;
             if(!entry.embeddedPhrases) delete entry.embeddedPhrases;
+            /* v146c: the block's opening (the question as the mark scheme restates it) — lets a question with no printed number
+               be paired with the block that repeats its exact wording. */
+            const head = String(block || "").replace(/\s+/g, " ").trim().slice(0, 420);
+            if(head) entry.questionHead = head;
             return entry;
         };
         /** Real WJEC/Eduqas Component 1 mark schemes print the "0 N" question marker inline at the START of the question line (e.g. "0 1 List five things you learn about Brian Faulkner..."), not alone on its own line — the old pattern required a line break immediately after the marker and so never matched real extracted text, silently leaving the whole scheme as one unsplit block. Anchored to a genuine line start to avoid matching a stray "0 N"-shaped number elsewhere in the body text. */
@@ -4669,32 +4673,59 @@ const app = {
             const qNum = m ? m[1] : null;
             if(!qNum) continue;
             const entry = parseBlock(block, qNum);
-            if(entry.indicativeContent.length) out["q" + qNum] = out["0" + qNum] = entry;
+            if(entry.indicativeContent.length && !out["0" + qNum]) out["0" + qNum] = entry; /* v146b: stored once, under the paper's number (01–05) */
         }
         if(Object.keys(out).length > 0) return out;
         const splitC2 = (t) => {
             const parts = [];
+            const nums = [null];
             /** Real Eduqas/WJEC Component 2 mark schemes print the "1 N" question marker inline at the START of the question line (e.g. "1 2 How does the writer..."), not alone on its own line — the old pattern required a line break immediately after the digit and so never matched real extracted text, silently falling through to the generic fallback below. */
             const c2Regex = /(?:^|[\r\n])\s*1\s+([1-9])\s+(?=\S)/g;
             let last = 0;
             let m;
             while((m = c2Regex.exec(t)) !== null) {
-                if(m.index > last) parts.push(t.slice(last, m.index));
+                if(m.index > last || parts.length) { parts.push(t.slice(last, m.index)); }
+                else parts.push("");
+                nums.push(m[1]);
                 last = m.index + m[0].length;
             }
             parts.push(t.slice(last));
+            parts.nums = nums;
             return parts;
         };
-        const c2Parts = splitC2(raw);
+        /* v146c: PDF extraction can drop the second digit of a boxed marker ("1 4" arrives as a bare "1" before the question).
+           A bare "1" opening a question line, lying between markers N-1 and N+1, can only be N — fill that one gap, nothing else. */
+        const fillC2MarkerGaps = (t) => {
+            const real = [];
+            const reReal = /(?:^|[\r\n])\s*1\s+([1-9])\s+(?=\S)/g;
+            let mm;
+            while((mm = reReal.exec(t)) !== null) real.push({ at: mm.index, n: parseInt(mm[1], 10) });
+            if(real.length < 2) return t;
+            const reBare = /(^|[\r\n])([ \t]*)1[ \t]+(?=[\u2018\u201C'"A-Z])/g;
+            const inserts = [];
+            while((mm = reBare.exec(t)) !== null) {
+                const at = mm.index;
+                if(real.some(r => r.at === at)) continue;
+                const before = real.filter(r => r.at < at).pop();
+                const after = real.find(r => r.at > at);
+                if(!before || !after || after.n - before.n !== 2) continue;
+                if(inserts.some(x => x.n === before.n + 1)) continue;
+                inserts.push({ at: at + mm[1].length + mm[2].length, n: before.n + 1 });
+            }
+            inserts.sort((a, b) => b.at - a.at).forEach(function(x) { t = t.slice(0, x.at) + "1 " + x.n + t.slice(x.at + 1); });
+            return t;
+        };
+        const c2Parts = splitC2(fillC2MarkerGaps(raw));
         const lastIdx = c2Parts.length - 1;
         for(let i = 1; i < c2Parts.length; i++) {
             const block = (c2Parts[i] || "").trim();
             if(!block || block.length < 20) continue;
             if(i === lastIdx && /Section B\s*\(\s*40\s*marks?\s*\)/i.test(block) && !/\[10\]|\[4\]|\[1\]|\[2\]|\[6\]/i.test(block.slice(0, 600))) continue;
             if(/Section B\s*\(\s*40\s*marks?\s*\)/i.test(block) && !/\[10\]|\[4\]|\[1\]/i.test(block.slice(0, 500))) continue;
-            const qIdx = i;
-            const entry = parseBlock(block, String(qIdx));
-            if(entry.indicativeContent.length) out["q" + qIdx] = out["q" + (10 + qIdx)] = entry;
+            /* v146b: key by the printed "1 N" marker itself (11–19), not by the block's position — a skipped block no longer shifts the rest. */
+            const printedN = c2Parts.nums && c2Parts.nums[i] ? c2Parts.nums[i] : String(i);
+            const entry = parseBlock(block, printedN);
+            if(entry.indicativeContent.length && !out["1" + printedN]) out["1" + printedN] = entry;
         }
         if(Object.keys(out).length > 0) return out;
         const fallbackIndicative = [];
@@ -4714,7 +4745,8 @@ const app = {
                 indicativeContent: fallbackIndicative.slice(0, 30),
                 embeddedPhrases: extractEmbeddedPhrases(fallbackIndicative.slice(0, 25), 20)
             };
-            for(let i = 1; i <= 6; i++) out["q" + i] = out["q" + (10 + i)] = entry;
+            /* v146b: a scheme that could not be split by question number belongs to no question — kept, but never paired. */
+            out._unsplit = entry;
         }
         return out;
     },
@@ -4938,7 +4970,7 @@ const app = {
         if(!sourceText || typeof sourceText !== "string" || !markScheme || typeof markScheme !== "object") return [];
         const qId = String(questionId || "q1").replace(/^q/, "");
         /** Route through the same positionally-corrected lookup used for the "own words" answers, rather than a separate naive q-number match — this is a 4+/10-mark question (quote-suggestion path), which for lettered sub-parts previously grabbed the whole parent block instead of just that sub-part's content. */
-        const entry = app.getMarkSchemeEntryForQuestionId(questionId) || markScheme["q" + qId] || markScheme["0" + qId] || null;
+        const entry = app.getMarkSchemeEntryForQuestionId(questionId); /* v146b: by paper number only — no id fallback */
         if(!entry || !entry.indicativeContent || !entry.indicativeContent.length) return [];
         const questionPrompt = app.getQuestionPromptForQuestionId ? app.getQuestionPromptForQuestionId(questionId) : "";
         const dedupeKeyFor = (quote) => app.worksheetQuoteDedupeKey ? app.worksheetQuoteDedupeKey(quote) : app.quoteKey(quote);
@@ -5274,7 +5306,9 @@ const app = {
         const rawQ = String(questionId || "q1").trim();
         const numM = rawQ.match(/(\d+)/);
         const n = numM ? parseInt(numM[1], 10) : 1;
-        const entry = ms[rawQ] || ms["q" + n] || ms["q" + String(n).padStart(2, "0")] || ms["0" + n] || (numM ? ms["q" + numM[1]] : null) || null;
+        /* v146: pair by the paper's printed question number like everywhere else — an id-only lookup gave Level 1 (0 1, stored as q2
+           after a rubric row was removed) the 0 2 advice, because the mark scheme also holds a "q2" key for paper question 2. */
+        const entry = app.getMarkSchemeEntryForQuestionId(rawQ); /* v146b: by paper number only */
         if(!entry || !entry.indicativeContent || !entry.indicativeContent.length) return null;
         const rawAns = String(answerText || "").trim();
         let chunks = app.splitAnswerIntoScoringChunks(rawAns);
@@ -5340,21 +5374,158 @@ const app = {
         return groups;
     },
     /** Dedupe the mark scheme's blocks (parseMarkSchemeFromText stores each block under two keys, "q"+i and "q"+(10+i), pointing at the same object) and return them in their own natural order. */
+    /**
+     * v146b: the mark scheme is stored once per question, keyed by the number printed on the paper — "01"–"05" (Component 1),
+     * "11"–"19" (Component 2). Older lessons also held "q1"/"q11" copies; this folds them into that one key. A scheme that
+     * could not be split by question stays under "_unsplit" and is never paired with a question.
+     */
+    normalizeMarkSchemeKeys: function(ms, component) {
+        if(!ms || typeof ms !== "object") return {};
+        const keys = Object.keys(ms);
+        if(!keys.length) return {};
+        const comp = component === 2 ? 2 : (component === 1 ? 1 : (keys.some(k => /^q1[1-9]$/i.test(k)) ? 2 : 1));
+        const out = {};
+        const put = (k, v) => { if(v && typeof v === "object" && !out[k]) out[k] = v; };
+        keys.forEach(k => { if(/^[01][1-9]$/.test(k)) put(k, ms[k]); });
+        keys.forEach(k => {
+            const m = k.match(/^q(\d+)$/i);
+            if(!m) return;
+            const n = parseInt(m[1], 10);
+            if(comp === 2) { if(n >= 11 && n <= 19) put("1" + (n - 10), ms[k]); }
+            else if(n >= 1 && n <= 9) put("0" + n, ms[k]);
+        });
+        if(comp === 2) keys.forEach(k => { const m = k.match(/^q([1-9])$/i); if(m) put("1" + m[1], ms[k]); });
+        if(ms._unsplit) out._unsplit = ms._unsplit;
+        /* The old "couldn't split" fallback filed one identical block under every number: that is not per-question content. */
+        const numbered = Object.keys(out).filter(k => k !== "_unsplit");
+        if(numbered.length > 1) {
+            let sig0 = null, allSame = true;
+            numbered.forEach(k => { let sg; try { sg = JSON.stringify(out[k]); } catch(e) { sg = String(Math.random()); } if(sig0 === null) sig0 = sg; else if(sg !== sig0) allSame = false; });
+            if(allSame) { const one = out[numbered[0]]; numbered.forEach(k => delete out[k]); out._unsplit = out._unsplit || one; }
+        }
+        return out;
+    },
+    /** v146b: the stored mark scheme in its one-key-per-question form (tidied in place the first time it is read). */
+    getCanonicalMarkScheme: function() {
+        if(!appData || !appData.markScheme || typeof appData.markScheme !== "object") return {};
+        const ms = appData.markScheme;
+        if(ms.__canonical === true || Object.keys(ms).every(k => /^[01][1-9]$/.test(k) || k === "_unsplit")) return ms;
+        const norm = app.normalizeMarkSchemeKeys(ms, appData.component);
+        appData.markScheme = norm;
+        return norm;
+    },
+    /** Blocks in paper order: [{ n: 1, key: "01", entry }]. n is the question's own number (1–5 for "0 1"–"0 5", 1–9 for "1 1"–"1 9"). */
     getOrderedMarkSchemeBlocks: function(ms) {
         if(!ms || typeof ms !== "object") return [];
-        /* Dedupe by content as well as identity: after a lesson is saved and reloaded, the two keys hold separate
-           copies of the same block, which used to show up as phantom sections 11–16. */
-        const byEntry = new Map();
-        Object.keys(ms).forEach(function(k) {
-            const m = k.match(/^q(\d+)$/i);
-            if(!m || !ms[k]) return;
-            const n = parseInt(m[1], 10);
-            let sig;
-            try { sig = JSON.stringify(ms[k]); } catch(eSig) { sig = ms[k]; }
-            const existing = byEntry.get(sig);
-            if(!existing || n < existing.n) byEntry.set(sig, { n: n, entry: ms[k] });
+        const norm = app.normalizeMarkSchemeKeys(ms, appData && appData.component);
+        return Object.keys(norm).filter(k => /^[01][1-9]$/.test(k)).sort()
+            .map(k => ({ n: parseInt(k.charAt(1), 10), key: k, entry: norm[k] }));
+    },
+    /**
+     * v146b: the paper number a question belongs to ("01", "13"…) — the one thing that pairs it with the mark scheme.
+     * Taken from the number printed at the start of the question (saved on the question as paperNo), or, for a lettered
+     * part such as "(b)", from the part (a) it belongs to. Never from the question's position or its id.
+     */
+    paperNoFromPrompt: function(prompt, component) {
+        const t = String(prompt || "").replace(/^[\s\u00a0]+/, "");
+        if(component === 2) {
+            const m2 = t.match(/^(?:Q(?:uestion)?\s*)?1\s?([1-9])(?=[\s.):(]|$)(?!\s*(?:marks?\b|lines?\b))/i);
+            return m2 ? "1" + m2[1] : null;
+        }
+        const m1 = t.match(/^(?:Q(?:uestion)?\s*|A\s*)?0\s?([1-9])(?=[\s.):]|$)/i);
+        return m1 ? "0" + m1[1] : null;
+    },
+    /** v146b: save each question's paper number on it (from its printed number, or its part (a)'s), so later edits to the wording can't unpair it. */
+    stampQuestionPaperNumbers: function(questions, component, markScheme) {
+        if(!Array.isArray(questions)) return;
+        const comp = component === 2 ? 2 : 1;
+        app.groupQuestionsByParentItem(questions).forEach(function(group) {
+            let carry = null;
+            group.forEach(function(it) {
+                const q = it && it.q;
+                if(!q) return;
+                const own = app.paperNoFromPrompt(q.prompt, comp)
+                    || (!(typeof q.paperNo === "string" && /^[01][1-9]$/.test(q.paperNo)) && markScheme ? app.paperNoFromMarkSchemeWording(q.prompt, markScheme) : null);
+                if(own) q.paperNo = own;
+                else if(!(typeof q.paperNo === "string" && /^[01][1-9]$/.test(q.paperNo)) && carry && it.letter) q.paperNo = carry;
+                if(q.paperNo) carry = q.paperNo;
+            });
         });
-        return Array.from(byEntry.values()).sort(function(a, b) { return a.n - b.n; });
+    },
+    /**
+     * v146c: Component 2 questions lose their boxed number in PDF text, but every mark-scheme block restates its question
+     * word for word. Return the one block whose text repeats this question's opening words exactly ("01".."19"), else null.
+     */
+    paperNoFromMarkSchemeWording: function(prompt, ms) {
+        if(!ms || typeof ms !== "object") return null;
+        const words = (x) => String(x || "").toLowerCase().replace(/[\u2018\u2019\u201C\u201D'"`]/g, "").match(/[a-z0-9]+/g) || [];
+        const body = String(prompt || "").replace(/^\s*(?:\d+\s+)*(?:\(?\s*[a-e]\s*\)\s*)?/i, "");
+        const w = words(body);
+        if(w.length < 4) return null;
+        const phrase = " " + w.slice(0, Math.min(7, w.length)).join(" ") + " ";
+        const hits = Object.keys(ms).filter(k => /^[01][1-9]$/.test(k)).filter(function(k) {
+            const e = ms[k] || {};
+            const txt = " " + words((e.questionHead || "") + " " + (Array.isArray(e.indicativeContent) ? e.indicativeContent.join(" ") : "")).join(" ") + " ";
+            return txt.indexOf(phrase) >= 0;
+        });
+        return hits.length === 1 ? hits[0] : null;
+    },
+    getQuestionPaperNo: function(questionId) {
+        const questions = Array.isArray(appData && appData.questions) ? appData.questions : [];
+        const norm = app.normQuestionId;
+        const want = norm(questionId);
+        const comp = appData && appData.component === 2 ? 2 : 1;
+        const own = (q) => {
+            if(!q) return null;
+            /* The number printed in the wording wins (a teacher may correct it); the saved one covers wording without a number. */
+            const printed = app.paperNoFromPrompt(q.prompt, comp);
+            if(printed) return printed;
+            if(typeof q.paperNo === "string" && /^[01][1-9]$/.test(q.paperNo)) return q.paperNo;
+            return app.paperNoFromMarkSchemeWording(q.prompt, app.getCanonicalMarkScheme());
+        };
+        const groups = app.groupQuestionsByParentItem(questions);
+        for(const group of groups) {
+            const idx = group.findIndex(it => it && it.q && norm(it.q.id) === want);
+            if(idx < 0) continue;
+            const mine = own(group[idx].q);
+            if(mine) return mine;
+            /* "(b)", "(c)" … carry the number of their part (a). */
+            for(let j = idx - 1; j >= 0; j--) { const up = own(group[j].q); if(up) return up; }
+            return null;
+        }
+        return null;
+    },
+    /** Map question id → its mark-scheme block (lettered parts get only their own answer lines when the block has them). */
+    buildQuestionToMarkSchemeMap: function() {
+        const questions = Array.isArray(appData.questions) ? appData.questions : [];
+        const ms = app.getCanonicalMarkScheme();
+        const map = {};
+        app.groupQuestionsByParentItem(questions).forEach(function(group) {
+            group.forEach(function(item) {
+                if(!item || !item.q || !item.q.id) return;
+                const pn = app.getQuestionPaperNo(item.q.id);
+                const block = pn ? ms[pn] : null;
+                if(!block) return;
+                if(item.letter && Array.isArray(block.indicativeContent)) {
+                    const letterBullets = app.extractLetterAnswerFromIndicativeContent(block.indicativeContent, item.letter);
+                    if(letterBullets) { map[item.q.id] = Object.assign({}, block, { indicativeContent: letterBullets }); return; }
+                }
+                map[item.q.id] = block;
+            });
+        });
+        return map;
+    },
+    /** The ONLY way to get a question's mark scheme: by its paper number. No paper number → no mark scheme (never a guess by id or position). */
+    getMarkSchemeEntryForQuestionId: function(questionId) {
+        if(!questionId) return null;
+        try {
+            const mapped = app.buildQuestionToMarkSchemeMap()[String(questionId).trim()];
+            if(mapped) return mapped;
+            const norm = app.normQuestionId(questionId);
+            const map = app.buildQuestionToMarkSchemeMap();
+            const k = Object.keys(map).find(id => app.normQuestionId(id) === norm);
+            return k ? map[k] : null;
+        } catch(eMap) { return null; }
     },
     /** Within one mark scheme block's bullets, pull out just the line(s) for a given sub-part letter (e.g. real answer lines like "(a) 1986 (1)"), skipping restated question text (which also carries the letter but ends in "?"). */
     extractLetterAnswerFromIndicativeContent: function(indicativeContent, letter) {
@@ -5373,56 +5544,6 @@ const app = {
         if(m) return parseInt(m[1], 10);
         m = t.match(/^(?:Q(?:uestion)?\s*|A\s*)?([1-9]\d?)(?=[\s.):])(?!\s*(?:marks?\b|lines?\b|[-–]))/i);
         return m ? parseInt(m[1], 10) : null;
-    },
-    buildQuestionToMarkSchemeMap: function() {
-        const questions = Array.isArray(appData.questions) ? appData.questions : [];
-        const ms = appData && appData.markScheme ? appData.markScheme : {};
-        const groups = app.groupQuestionsByParentItem(questions);
-        const blocks = app.getOrderedMarkSchemeBlocks(ms);
-        const blockByNumber = new Map(blocks.map(function(b) { return [b.n, b.entry]; }));
-        const map = {};
-        /* When a paper has lettered parts (1(a), 1(b)…), each part gets its own id (q1, q2, q3…), so ids stop matching
-           the paper's question numbers — e.g. the paper's Question 2 became q4 and was paired with mark-scheme section 4.
-           Then use the number printed at the start of the prompt, or count on from the previous question. Papers without
-           lettered parts keep pairing by id number, as before. */
-        const hasLetteredParts = groups.some(function(g) { return g.length > 1 || (g[0] && g[0].letter); });
-        let prevNum = 0;
-        groups.forEach(function(group) {
-            const first = group && group[0];
-            if(!first || !first.q || !first.q.id) return;
-            const numM = String(first.q.id).match(/(\d+)/);
-            const idNum = numM ? parseInt(numM[1], 10) : null;
-            const printed = app.paperQuestionNumberFromPrompt ? app.paperQuestionNumberFromPrompt(first.q.prompt) : null;
-            const qNum = printed != null ? printed : (hasLetteredParts ? prevNum + 1 : idNum);
-            if(qNum != null) prevNum = qNum;
-            /** Match by the question's own number, not list position — a missing block (e.g. Q1 never extracted) used to shift every later question onto its neighbour's mark-scheme content instead of being left unmatched. */
-            const block = qNum != null ? blockByNumber.get(qNum) : null;
-            if(!block) return;
-            group.forEach(function(item) {
-                if(!item.q || !item.q.id) return;
-                if(item.letter && Array.isArray(block.indicativeContent)) {
-                    const letterBullets = app.extractLetterAnswerFromIndicativeContent(block.indicativeContent, item.letter);
-                    if(letterBullets) {
-                        map[item.q.id] = Object.assign({}, block, { indicativeContent: letterBullets });
-                        return;
-                    }
-                }
-                map[item.q.id] = block;
-            });
-        });
-        return map;
-    },
-    getMarkSchemeEntryForQuestionId: function(questionId) {
-        const ms = appData && appData.markScheme ? appData.markScheme : {};
-        const rawQ = String(questionId || "q1").trim();
-        try {
-            /** Rebuilt fresh each call — this map is cheap (iterates a handful of questions and mark-scheme blocks), and caching it previously caused stale results whenever the mark scheme was extracted after the first call. */
-            const mapped = app.buildQuestionToMarkSchemeMap()[rawQ];
-            if(mapped) return mapped;
-        } catch(eMap) {}
-        const numM = rawQ.match(/(\d+)/);
-        const n = numM ? parseInt(numM[1], 10) : 1;
-        return ms[rawQ] || ms["q" + n] || ms["q" + String(n).padStart(2, "0")] || ms["0" + n] || (numM ? ms["q" + numM[1]] : null) || null;
     },
     /** Single canonical question-id normalizer ("q01"/"Q1"/"q1" all → "q1"), used everywhere an id needs comparing. Previously copy-pasted identically ~30 times across the file. */
     normQuestionId: function(id) {
@@ -8025,6 +8146,7 @@ const app = {
             const copy = (v) => JSON.parse(JSON.stringify(v));
             if (split.length >= 2) {
                 safe.questions = split.map(q => ({ id: q.id, prompt: q.prompt }));
+                if(typeof app.stampQuestionPaperNumbers === "function") app.stampQuestionPaperNumbers(safe.questions, safe.component);
                 safe.question = split[0].prompt || safe.question;
                 const sortQid = (id) => { const m = String(id || "").match(/q0?(\d+)/i); return m ? parseInt(m[1], 10) : 99; };
                 safe.questions.sort((a, b) => sortQid(a.id) - sortQid(b.id));
@@ -20425,6 +20547,10 @@ const app = {
             const parsedMs = app.parseMarkSchemeFromText(safe.component2Layout.markSchemeText);
             if(parsedMs && Object.keys(parsedMs).length) safe.markScheme = parsedMs;
         }
+        /* v146b: one mark-scheme block per paper number, and every question carries the paper number it was printed with. */
+        if(safe.markScheme && typeof safe.markScheme === "object" && typeof app.normalizeMarkSchemeKeys === "function")
+            safe.markScheme = app.normalizeMarkSchemeKeys(safe.markScheme, safe.component);
+        if(typeof app.stampQuestionPaperNumbers === "function") app.stampQuestionPaperNumbers(safe.questions, safe.component, safe.markScheme);
         try { app.enforceLessonSizeLimits(safe, { alert: false }); } catch(eCap) {}
         return safe;
     },
@@ -30807,12 +30933,29 @@ const admin = {
         return list.map(function(item, i) {
             const prompt = typeof item === "string" ? item : (item && item.prompt);
             const row = { id: "q" + (i + 1), prompt: app.sanitizeFocusQuestionPrompt(String(prompt || "").trim()) };
+            /* v146b: keep the number printed on the paper with the question, even if display clean-up later drops it from the wording. */
+            const pnRaw = app.paperNoFromPrompt(String(prompt || ""), appData && appData.component === 2 ? 2 : 1);
+            if(pnRaw) row.paperNo = pnRaw;
+            if(appData && appData.component === 2 && admin.stripStrayC2MarkerDigit) row.prompt = admin.stripStrayC2MarkerDigit(row.prompt);
             if(item && typeof item === "object") {
                 if(item.c2Source === "21st" || item.c2Source === "19th" || item.c2Source === "both") row.c2Source = item.c2Source;
                 if(item.c2PassageHint && String(item.c2PassageHint).trim()) row.c2PassageHint = String(item.c2PassageHint).trim();
             }
             return row;
-        }).filter(function(q) { return q.prompt && q.prompt.length >= 8; });
+        }).filter(function(q) { return q.prompt && q.prompt.length >= 8; }).map(function(q, i, arr) {
+            if(i === arr.length - 1 && typeof app.stampQuestionPaperNumbers === "function") app.stampQuestionPaperNumbers(arr, appData && appData.component);
+            return q;
+        });
+    },
+    /**
+     * v146f: Component 2 boxed markers "1 2", "1 4"… can lose their first digit in PDF text, leaving "2 How does the writer…".
+     * A lone digit opening the wording, followed by a capital letter or an opening quote, is that leftover — remove it.
+     * (Lettered parts "(a)…" and Component 1's "0 1 …" never match.)
+     */
+    stripStrayC2MarkerDigit: function(prompt) {
+        const t = String(prompt || "");
+        const out = t.replace(/^\s*[1-9]\s+(?=[\u2018\u201C'"A-Z])/, "");
+        return out.trim().length >= 8 ? out : t;
     },
     /** Remove instruction-only rows already in the bank; apply passage hints from any rubrics left in order. */
     sanitizeC2InstructionRowsFromQuestionBank: function(safe) {
@@ -30824,7 +30967,11 @@ const admin = {
         safe.questions.forEach(function(q) {
             if(!q || typeof q.prompt !== "string") return;
             let p = q.prompt.trim();
-            if(!p) { if(q._justAdded) kept.push(q); return; } /* v133: keep a row just added with + Add question until it is typed in */
+            if(!p) { if(q._justAdded) kept.push(q); return; }
+            if(safe.component === 2 && admin.stripStrayC2MarkerDigit) {
+                const cleaned = admin.stripStrayC2MarkerDigit(p);
+                if(cleaned !== p) { p = cleaned; q.prompt = cleaned; changed = true; }
+            } /* v133: keep a row just added with + Add question until it is typed in */
             if(typeof admin.peelLeadingC2InstructionRubricFromChunk === "function") {
                 const peeled = admin.peelLeadingC2InstructionRubricFromChunk(p);
                 if(peeled.rubric) {
@@ -30837,6 +30984,7 @@ const admin = {
                     changed = true;
                 }
             }
+            if(typeof admin.isPassageTextChunk === "function" && safe === appData && admin.isPassageTextChunk(p)) { changed = true; return; }
             if(typeof admin.isC2ExamInstructionChunk === "function" && admin.isC2ExamInstructionChunk(p)) {
                 const inferred = admin.inferC2PassageFromInstructionRubric(p);
                 if(inferred) pendingSource = inferred;
@@ -31151,7 +31299,35 @@ const admin = {
             if(z3 && z3.length >= 8 && /^\(?a\)\s/i.test(z3.trim())) p[0] = z3;
         }
         p = admin.applyC2InstructionRubricsToQuestionChunks(p);
+        /* v146e: the question paper can carry a passage (C2's 19th-century extract is on page 3); its text must never become a question. */
+        if(typeof admin.isPassageTextChunk === "function") p = p.filter(function(c) { return !admin.isPassageTextChunk(typeof c === "string" ? c : (c && c.prompt)); });
         return p;
+    },
+    /**
+     * v146e: true when a "question" is really passage text: it has no marks in brackets, and its opening words (after any
+     * stray page/question number) appear word for word in one of the lesson's own passages. A real question that quotes the
+     * passage still carries its [marks], so it is never dropped.
+     */
+    isPassageTextChunk: function(chunk) {
+        const raw = String(chunk || "");
+        if(!raw.trim() || /\[\s*\d+\s*\]/.test(raw)) return false;
+        const words = (x) => String(x || "").replace(/<[^>]+>/g, " ").toLowerCase().replace(/[\u2018\u2019\u201C\u201D'"`]/g, "").match(/[a-z0-9]+/g) || [];
+        const head = words(raw.replace(/^\s*(?:\d+\s+){1,2}/, "")).slice(0, 10);
+        if(head.length < 8) return false;
+        /* Compare with spacing removed, so PDF glue ("1850In") or splits ("break fast") don't hide a match. */
+        const compact = (arr) => arr.join("");
+        const L = (appData && appData.component2Layout) || {};
+        const pools = [L.resourcePaperText, L.questionPaperPage3Text, appData && appData.sourceText,
+            appData && appData.selection && appData.selection.text && appData.selection.text.source];
+        try { const pt = admin.getC2ResourceParts ? admin.getC2ResourceParts() : null; if(pt) pools.push(pt.twentyFirst, pt.nineteenth); } catch(eP) {}
+        const phrase = compact(head).slice(0, 60);
+        if(phrase.length < 30) return false;
+        return pools.some(function(t) {
+            if(!t || typeof t !== "string") return false;
+            let plain = t;
+            if(/^\s*\{\s*"v"\s*:/.test(t)) { try { plain = (JSON.parse(t).lines || []).map(l => l.html || "").join(" "); } catch(eJ) {} }
+            return compact(words(plain)).indexOf(phrase) >= 0;
+        });
     },
     /** Split questions-PDF text into exam questions. Splits on PDF structure only; does not rewrite wording
      * (question numbers, a) b), marks brackets, and rubric lines stay as extracted). Drops broad instruction-only lead-ins.
@@ -36612,6 +36788,7 @@ const admin = {
             if(!r.prompt && old && old._justAdded) o._justAdded = true; /* v133 */
             if(old && typeof old.wholePassage === "boolean") o.wholePassage = old.wholePassage;
             if(old && typeof old.marks === "number" && old.marks >= 1) o.marks = old.marks; /* v138: keep a lesson file's marks */
+            if(old && typeof old.paperNo === "string" && /^[01][1-9]$/.test(old.paperNo)) o.paperNo = old.paperNo; /* v146b: keep the paper number (pairs it with the mark scheme) */
             let lrTrim = r.lineRefRaw != null ? String(r.lineRefRaw).trim() : "";
             if(!lrTrim && appData && appData.component !== 2 && typeof app.inferLineRefFromQuestionPrompt === "function") {
                 const inferred = app.inferLineRefFromQuestionPrompt(r.prompt);
@@ -39725,7 +39902,7 @@ ${(function(){
     const sortedQ = rawQ.slice().sort((a,b)=>sortQid(a.id)-sortQid(b.id));
     sortedQ.forEach((q,i)=>{
         const qId = (q && q.id) ? String(q.id).replace(/^q/i,"") : String(i+1);
-        const ent = ms["q"+qId] || ms["0"+qId];
+        const ent = app.getMarkSchemeEntryForQuestionId(q && q.id);
         if(!ent || !ent.indicativeContent || !ent.indicativeContent.length) return;
         const bulletList = ent.indicativeContent.slice(0,6).map(b=>"  • "+b).join("\\n");
         parts.push("MS Q"+qId+":\\n"+bulletList);
@@ -40517,7 +40694,7 @@ Reply with raw JSON only. First character {, last character }. No lesson plan, n
             const parts = [];
             sortedQuestions.forEach((q, i) => {
                 const qId = (q && q.id) ? String(q.id).replace(/^q/i, "") : String(i + 1);
-                const ent = ms["q" + qId] || ms["0" + qId];
+                const ent = app.getMarkSchemeEntryForQuestionId(q && q.id);
                 if(!ent || !ent.indicativeContent || !ent.indicativeContent.length) return;
                 const bulletList = ent.indicativeContent.slice(0, 5).map(b => "  • " + b).join("\\n");
                 parts.push("Q" + qId + " indicative (align short point hints only; do not paste as student-facing prose):\\n" + bulletList);
@@ -40939,7 +41116,7 @@ CRITICAL: Your entire response must be ONLY the raw JSON object. No text, explan
             const parts = [];
             questions.forEach((q, i) => {
                 const qId = (q && q.id) ? String(q.id).replace(/^q/i, "") : String(i + 1);
-                const ent = ms["q" + qId] || ms["0" + qId];
+                const ent = app.getMarkSchemeEntryForQuestionId(q && q.id);
                 if(!ent || !ent.indicativeContent || !ent.indicativeContent.length) return;
                 const bulletList = ent.indicativeContent.slice(0, 12).map(b => "  • " + b).join("\\n");
                 parts.push("Mark scheme (Q" + qId + ") — use these points to identify good quotes:\\n" + bulletList);
@@ -41052,7 +41229,7 @@ CRITICAL: Your entire response must be ONLY the raw JSON object. No text, explan
             questionsForPrompt.forEach((q) => {
                 const qId = String((q && q.id) ? q.id.replace(/^q/i, "") : "");
                 if(!qId) return;
-                const ent = ms["q" + qId] || ms["0" + qId];
+                const ent = app.getMarkSchemeEntryForQuestionId(q && q.id);
                 if(!ent || !ent.indicativeContent || !ent.indicativeContent.length) return;
                 let chunk = "";
                 if(Array.isArray(ent.taggedBullets) && ent.taggedBullets.some(tb => tb && tb.tag && tb.tag !== "general")) {
@@ -41099,7 +41276,7 @@ CRITICAL: Your entire response must be ONLY the raw JSON object. No text, explan
                 const rng = app.parseLineRangeFromQuestion(q0.lineRef || "") || app.parseLineRangeFromQuestion(String(q0.prompt || ""));
                 const q1Text = rng && app.slicePlainByExamLineRange ? String(app.slicePlainByExamLineRange(appData.sourceText || "", rng) || "").trim() : "";
                 if(q1Text) {
-                    const ent = ms ? (ms["q" + String(q0.id).replace(/^q0*/i, "")] || ms[q0.id]) : null;
+                    const ent = app.getMarkSchemeEntryForQuestionId(q0.id);
                     const right = ent && Array.isArray(ent.indicativeContent) ? ent.indicativeContent.slice(0, 10).map(b => "  - " + String(b).trim().slice(0, 160)).join("\n") : "";
                     q1Block = "\n\nQ1 short answer (Component 1). Question: " + String(q0.prompt || "").trim().slice(0, 300) +
                         "\nLines " + rng.from + "–" + rng.to + " of the passage:\n\"\"\"" + q1Text.slice(0, 3000) + "\"\"\"" +
